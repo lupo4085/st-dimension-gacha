@@ -1,0 +1,11 @@
+{
+    "display_name": "脑海抽卡系统 Dimension Gacha",
+    "loading_order": 100,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "lupo4085",
+    "version": "0.1.0",
+    "homePage": "https://github.com/lupo4085/st-dimension-gacha"
+}

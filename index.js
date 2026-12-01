@@ -1,0 +1,352 @@
+import {
+    DEFAULT_SETTINGS, DEFAULT_RULES, normalizeSettings,
+    computeState, buildStatePrompt, stripTags, hasTags,
+    fmtTime, refreshText, remainingText,
+} from './core.js';
+
+const MODULE = 'dimension_gacha';
+const PROMPT_KEY = 'DIMENSION_GACHA';
+const LOG = '[脑海抽卡系统]';
+
+let current = { state: null, warnings: [], lastPanelIndex: -1 };
+let panelOpen = false;
+let lastAutoOpened = -1;
+
+const ctx = () => SillyTavern.getContext();
+
+function settings() {
+    // 原地补齐缺省值，保证始终返回同一个对象（设置页绑定的引用不会失效）
+    const all = ctx().extensionSettings;
+    if (!all[MODULE] || typeof all[MODULE] !== 'object') all[MODULE] = {};
+    const s = all[MODULE];
+    for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) if (!(k in s)) s[k] = v;
+    return s;
+}
+
+function save() {
+    ctx().saveSettingsDebounced();
+}
+
+function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}
+
+// ───────────────── 状态计算与注入 ─────────────────
+
+function recompute() {
+    const s = settings();
+    const c = ctx();
+    current = computeState(c.chat || [], s);
+    if (current.warnings.length) console.warn(LOG, current.warnings);
+
+    const types = c.extension_prompt_types || { IN_CHAT: 1 };
+    const roles = c.extension_prompt_roles || { SYSTEM: 0 };
+    if (!s.enabled) {
+        c.setExtensionPrompt(PROMPT_KEY, '', types.IN_CHAT, 0);
+    } else {
+        let text = (s.rulesPrompt || DEFAULT_RULES) + '\n\n' + buildStatePrompt(current.state, s);
+        if (typeof c.substituteParams === 'function') text = c.substituteParams(text);
+        c.setExtensionPrompt(PROMPT_KEY, text, types.IN_CHAT, normalizeSettings(s).injectDepth, false, roles.SYSTEM);
+    }
+    if (panelOpen) renderPanel();
+    updateSettingsInfo();
+}
+
+// ───────────────── 隐藏聊天中的数据标签 ─────────────────
+
+function hideTagsIn(id) {
+    const s = settings();
+    if (!s.hideTags) return;
+    const c = ctx();
+    const msg = c.chat?.[id];
+    if (!msg || !hasTags(msg.mes)) return;
+    const mesEl = document.querySelector(`#chat .mes[mesid="${id}"]`);
+    if (!mesEl || mesEl.querySelector('.edit_textarea')) return; // 编辑中不动
+    const textEl = mesEl.querySelector('.mes_text');
+    if (!textEl || typeof c.messageFormatting !== 'function') return;
+    textEl.innerHTML = c.messageFormatting(stripTags(msg.mes), msg.name, msg.is_system, msg.is_user, Number(id));
+}
+
+function hideAllTags() {
+    document.querySelectorAll('#chat .mes[mesid]').forEach(el => hideTagsIn(Number(el.getAttribute('mesid'))));
+}
+
+// ───────────────── 面板 ─────────────────
+
+const RULES_HTML = `
+<ul class="dg-rule-list">
+  <li><strong>自愿原则：</strong>目标生灵降临前将浮现跨界契约，须由本人自主确认方可传送降临。</li>
+  <li><strong>停留期限制：</strong>单次降临默认享有7天停留期，期满自动遣返；仅在获得召唤师授权且契约者同意时可延期或永居。</li>
+  <li><strong>灵魂温养：</strong>现代都市主位面具备灵魂滋养特性，契约者在留期间灵魂将持续获得缓慢修复。</li>
+  <li><strong>双向传送门：</strong>召唤师掌控通道开关权限；召唤师若欲前往异界，须事先征得对应契约者许可。</li>
+</ul>`;
+
+function ensurePanel() {
+    if (document.getElementById('dg-overlay')) return;
+    const overlay = document.createElement('div');
+    overlay.id = 'dg-overlay';
+    overlay.innerHTML = `
+<div class="dg-wrapper" role="dialog" aria-label="脑海抽卡系统">
+  <button class="dg-close" title="关闭">✕</button>
+  <div class="dg-top-bar">
+    <div class="dg-time" id="dg-time"></div>
+    <div class="dg-count" id="dg-count"></div>
+  </div>
+  <div class="dg-refresh" id="dg-refresh"></div>
+
+  <div class="dg-vortex-stage">
+    <div class="dg-vortex-ring"><div class="dg-vortex-core"><span>DIMENSION</span><span>CORE</span></div></div>
+  </div>
+
+  <div class="dg-wish-panel">
+    <div class="dg-wish-label">
+      <span>✦ 许愿锚定模块 (可选)</span>
+      <span class="dg-muted">范围: 年龄 / 体型 / 风格</span>
+    </div>
+    <input type="text" id="dg-wish" class="dg-wish-input" placeholder="输入许愿特征，留空则完全随机抽取...">
+    <div class="dg-btn-group">
+      <button class="dg-btn dg-btn-summon" id="dg-summon">启动跨界召唤</button>
+      <button class="dg-btn dg-btn-lumi" id="dg-lumi">呼唤露米</button>
+    </div>
+  </div>
+
+  <div class="dg-fold">
+    <div class="dg-fold-header" data-fold="dg-roster"><span id="dg-roster-title"></span><span class="dg-fold-icon">▼</span></div>
+    <div id="dg-roster" class="dg-fold-content active"></div>
+  </div>
+
+  <div class="dg-fold">
+    <div class="dg-fold-header" data-fold="dg-rules"><span>❖ 万界契约法则</span><span class="dg-fold-icon">▶</span></div>
+    <div id="dg-rules" class="dg-fold-content">${RULES_HTML}</div>
+  </div>
+</div>`;
+    document.body.appendChild(overlay);
+
+    overlay.addEventListener('click', e => { if (e.target === overlay) closePanel(); });
+    overlay.querySelector('.dg-close').addEventListener('click', closePanel);
+    overlay.querySelectorAll('.dg-fold-header').forEach(h => h.addEventListener('click', () => {
+        const el = document.getElementById(h.dataset.fold);
+        const open = el.classList.toggle('active');
+        h.querySelector('.dg-fold-icon').textContent = open ? '▼' : '▶';
+    }));
+    overlay.querySelector('#dg-summon').addEventListener('click', () => {
+        if (!current.state || current.state.charges <= 0) return;
+        const wish = overlay.querySelector('#dg-wish').value.trim();
+        overlay.querySelector('#dg-wish').value = '';
+        sendAsUser(wish
+            ? `*在脑海中向系统许愿锚定特征：“${wish}”，随后启动跨界召唤。*`
+            : '*不附加特定许愿条件，直接点击星璇核心启动跨界召唤。*');
+    });
+    overlay.querySelector('#dg-lumi').addEventListener('click', () => {
+        sendAsUser('*在意识中呼唤系统精灵露米出来，咨询关于抽卡与许愿的细节。*');
+    });
+    overlay.querySelector('#dg-roster').addEventListener('click', e => {
+        const card = e.target.closest('.dg-card');
+        if (card) flipCard(card);
+    });
+}
+
+function flipCard(card) {
+    const inner = card.querySelector('.dg-card-inner');
+    const front = card.querySelector('.dg-front');
+    const back = card.querySelector('.dg-back');
+    const flipped = card.classList.toggle('flipped');
+    // 两面高度不同：按当前朝向的那一面调整容器高度
+    inner.style.height = (flipped ? back.offsetHeight : front.offsetHeight) + 'px';
+}
+
+function renderPanel() {
+    ensurePanel();
+    const st = current.state;
+    document.getElementById('dg-time').textContent = fmtTime(st.now);
+    document.getElementById('dg-count').textContent = `可用召唤: ${st.charges}`;
+    document.getElementById('dg-refresh').textContent = `下次刷新倒计时: ${refreshText(st)}`;
+
+    const summon = document.getElementById('dg-summon');
+    summon.disabled = st.charges <= 0;
+    summon.textContent = st.charges > 0 ? '启动跨界召唤' : '召唤次数不足';
+
+    document.getElementById('dg-roster-title').textContent = `❖ 契约名录 (${st.roster.length})`;
+    const roster = document.getElementById('dg-roster');
+    if (!st.roster.length) {
+        roster.innerHTML = '<div class="dg-empty">当前暂无缔结契约的跨界生灵</div>';
+        return;
+    }
+    const flippedNames = new Set([...roster.querySelectorAll('.dg-card.flipped')].map(el => el.dataset.name));
+    roster.innerHTML = st.roster.map(c => `
+<div class="dg-card${c.status === '已返回' ? ' dg-returned' : ''}${flippedNames.has(c.name) ? ' flipped' : ''}" data-name="${esc(c.name)}">
+  <div class="dg-card-inner">
+    <div class="dg-face dg-front">
+      <span class="dg-name">${esc(c.name)}</span>
+      <span class="dg-status">${esc(c.status)}</span>
+    </div>
+    <div class="dg-face dg-back">
+      <div class="dg-back-name">${esc(c.name)}</div>
+      <dl>
+        <dt>身世背景</dt><dd>${esc(c.background)}</dd>
+        <dt>原生世界观</dt><dd>${esc(c.world)}</dd>
+        <dt>契约原因</dt><dd>${esc(c.reason)}</dd>
+        <dt>剩余停留时间</dt><dd>${esc(remainingText(c, st.now))}</dd>
+      </dl>
+    </div>
+  </div>
+</div>`).join('');
+    roster.querySelectorAll('.dg-card').forEach(card => {
+        const face = card.querySelector(card.classList.contains('flipped') ? '.dg-back' : '.dg-front');
+        card.querySelector('.dg-card-inner').style.height = face.offsetHeight + 'px';
+    });
+}
+
+function openPanel() {
+    if (!current.state) recompute();
+    ensurePanel();
+    panelOpen = true;
+    document.getElementById('dg-overlay').classList.add('open');
+    renderPanel();
+}
+
+function closePanel() {
+    panelOpen = false;
+    document.getElementById('dg-overlay')?.classList.remove('open');
+}
+
+function sendAsUser(text) {
+    const ta = document.getElementById('send_textarea');
+    const btn = document.getElementById('send_but');
+    if (!ta || !btn) return;
+    ta.value = text;
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    closePanel();
+    btn.click();
+}
+
+// ───────────────── 设置页 ─────────────────
+
+function buildSettingsUI() {
+    const s = settings();
+    const html = `
+<div class="dg-settings">
+  <div class="inline-drawer">
+    <div class="inline-drawer-toggle inline-drawer-header">
+      <b>脑海抽卡系统</b>
+      <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+    </div>
+    <div class="inline-drawer-content">
+      <label class="checkbox_label"><input type="checkbox" id="dg-set-enabled"> 启用（向 AI 注入规则与状态）</label>
+      <label class="checkbox_label"><input type="checkbox" id="dg-set-autoopen"> AI 输出 &lt;sys_panel/&gt; 时自动弹出面板</label>
+      <label class="checkbox_label"><input type="checkbox" id="dg-set-hide"> 在聊天中隐藏数据标签</label>
+      <div class="dg-set-row">
+        <label>召唤上限 <input type="number" min="1" id="dg-set-max" class="text_pole"></label>
+        <label>刷新周期(天) <input type="number" min="1" id="dg-set-cycle" class="text_pole"></label>
+        <label>默认停留(天) <input type="number" min="1" id="dg-set-stay" class="text_pole"></label>
+        <label>注入深度 <input type="number" min="0" id="dg-set-depth" class="text_pole"></label>
+      </div>
+      <label>规则提示词（留空使用默认）</label>
+      <textarea id="dg-set-rules" class="text_pole" rows="8"></textarea>
+      <div class="dg-set-row">
+        <div class="menu_button" id="dg-set-fill">填入默认规则</div>
+        <div class="menu_button" id="dg-set-open">打开面板</div>
+      </div>
+      <small id="dg-set-info"></small>
+    </div>
+  </div>
+</div>`;
+    const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
+    host.insertAdjacentHTML('beforeend', html);
+
+    const bind = (id, key, type) => {
+        const el = document.getElementById(id);
+        if (type === 'check') el.checked = !!s[key]; else el.value = s[key];
+        el.addEventListener(type === 'check' ? 'change' : 'input', () => {
+            s[key] = type === 'check' ? el.checked : type === 'num' ? Math.max(0, Number(el.value) || 0) : el.value;
+            save();
+            recompute();
+            if (key === 'hideTags' && s.hideTags) hideAllTags();
+        });
+    };
+    bind('dg-set-enabled', 'enabled', 'check');
+    bind('dg-set-autoopen', 'autoOpen', 'check');
+    bind('dg-set-hide', 'hideTags', 'check');
+    bind('dg-set-max', 'maxCharges', 'num');
+    bind('dg-set-cycle', 'cycleDays', 'num');
+    bind('dg-set-stay', 'stayDays', 'num');
+    bind('dg-set-depth', 'injectDepth', 'num');
+    bind('dg-set-rules', 'rulesPrompt', 'text');
+    document.getElementById('dg-set-fill').addEventListener('click', () => {
+        const ta = document.getElementById('dg-set-rules');
+        ta.value = DEFAULT_RULES;
+        ta.dispatchEvent(new Event('input'));
+    });
+    document.getElementById('dg-set-open').addEventListener('click', openPanel);
+}
+
+function updateSettingsInfo() {
+    const el = document.getElementById('dg-set-info');
+    if (!el) return;
+    el.textContent = current.warnings.length
+        ? `解析提示（${current.warnings.length}）：${current.warnings.slice(-3).join('；')}`
+        : '解析正常';
+}
+
+// ───────────────── 入口 ─────────────────
+
+function addMenuButton() {
+    const menu = document.getElementById('extensionsMenu');
+    if (!menu) return;
+    const item = document.createElement('div');
+    item.className = 'list-group-item flex-container flexGap5 interactable';
+    item.tabIndex = 0;
+    item.innerHTML = '<div class="fa-solid fa-hurricane extensionsMenuExtensionButton"></div>脑海抽卡系统';
+    item.addEventListener('click', openPanel);
+    menu.appendChild(item);
+}
+
+function registerCommand() {
+    const c = ctx();
+    const help = '打开脑海抽卡系统面板';
+    const cb = () => { openPanel(); return ''; };
+    if (c.SlashCommandParser && c.SlashCommand) {
+        c.SlashCommandParser.addCommandObject(c.SlashCommand.fromProps({ name: 'gacha', callback: cb, helpString: help }));
+    } else if (typeof c.registerSlashCommand === 'function') {
+        c.registerSlashCommand('gacha', cb, [], help, true, true);
+    }
+}
+
+jQuery(() => {
+    const c = ctx();
+    const ev = c.eventTypes || c.event_types;
+    const on = (name, fn) => { if (name) c.eventSource.on(name, fn); };
+
+    buildSettingsUI();
+    addMenuButton();
+    registerCommand();
+
+    on(ev.CHAT_CHANGED, () => {
+        lastAutoOpened = -1;
+        closePanel();
+        recompute();
+        setTimeout(hideAllTags, 0);
+    });
+    on(ev.MESSAGE_RECEIVED, () => {
+        recompute();
+        const s = settings();
+        const last = (ctx().chat?.length ?? 0) - 1;
+        if (s.enabled && s.autoOpen && current.lastPanelIndex === last && last !== lastAutoOpened) {
+            lastAutoOpened = last;
+            openPanel();
+        }
+    });
+    for (const name of [ev.MESSAGE_DELETED, ev.MESSAGE_SWIPED, ev.MESSAGE_EDITED, ev.MESSAGE_UPDATED, ev.GENERATION_STARTED]) {
+        on(name, recompute);
+    }
+    on(ev.CHARACTER_MESSAGE_RENDERED, id => hideTagsIn(Number(id)));
+    on(ev.MESSAGE_UPDATED, id => setTimeout(() => hideTagsIn(Number(id)), 0));
+    on(ev.MESSAGE_EDITED, id => setTimeout(() => hideTagsIn(Number(id)), 0));
+    on(ev.MESSAGE_SWIPED, id => setTimeout(() => hideTagsIn(Number(id)), 0));
+    on(ev.MORE_MESSAGES_LOADED, () => setTimeout(hideAllTags, 0));
+
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && panelOpen) closePanel(); });
+
+    recompute();
+    console.log(LOG, '已加载');
+});

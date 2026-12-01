@@ -4,23 +4,33 @@
 #dg-overlay {
   position: fixed;
   inset: 0;
+  box-sizing: border-box;
   z-index: 9999;
   display: none;
   justify-content: center;
-  align-items: center;
-  background: rgba(2, 6, 23, 0.55);
+  /* 不用 align-items:center：面板高于可视区域时，居中会把顶部推到屏幕外且无法滚回 */
+  align-items: flex-start;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px 0;
+  background: rgba(2, 6, 23, 0.6);
   backdrop-filter: blur(2px);
 }
-#dg-overlay.open { display: flex; animation: dg-fade .25s ease; }
+#dg-overlay.open { display: flex; }
+/* 动画放在面板上而不是遮罩层上，避免缩放干扰位置测量 */
+#dg-overlay.open .dg-wrapper { animation: dg-fade .25s ease; }
 @keyframes dg-fade { from { opacity: 0; transform: scale(.97); } to { opacity: 1; transform: none; } }
 
-#dg-overlay * { box-sizing: border-box; margin: 0; padding: 0; }
+#dg-overlay * { box-sizing: border-box; margin: 0; padding: 0; text-shadow: none; }
 
 #dg-overlay .dg-wrapper {
   font-family: 'Noto Sans SC', sans-serif;
+  margin: auto; /* 空间够时居中，不够时贴顶，可完整滚动 */
   width: min(420px, 94vw);
   max-height: min(620px, 88vh);
-  background: linear-gradient(145deg, rgba(8, 15, 30, 0.97), rgba(14, 25, 45, 0.95));
+  max-height: min(620px, calc(100dvh - 24px));
+  background: linear-gradient(145deg, #080f1e, #0e192d);
   border: 1px solid rgba(0, 210, 255, 0.45);
   border-radius: 14px;
   box-shadow: 0 0 25px rgba(0, 195, 255, 0.2), inset 0 0 15px rgba(138, 43, 226, 0.15);

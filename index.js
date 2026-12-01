@@ -198,11 +198,31 @@ function renderPanel() {
 }
 
 function openPanel() {
+    // 收起手机键盘：酒馆在手机上会随键盘缩小页面，键盘开着时打开面板只有半屏空间
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur?.();
     if (!current.state) recompute();
     ensurePanel();
     panelOpen = true;
-    document.getElementById('dg-overlay').classList.add('open');
+    const overlay = document.getElementById('dg-overlay');
+    overlay.classList.add('open');
+    fitOverlay();
+    overlay.scrollTop = 0;
     renderPanel();
+    requestAnimationFrame(fitOverlay);
+}
+
+// 让遮罩层精确覆盖手机的可见区域。
+// 酒馆给 <html> 加了 transform，固定定位会随页面滚动偏移；键盘弹出时页面也会缩放或滚动。
+// 这里先放到 0，再按实测偏差修正，不依赖具体是哪种原因。
+function fitOverlay() {
+    const o = document.getElementById('dg-overlay');
+    if (!o || !panelOpen) return;
+    const vv = window.visualViewport;
+    o.style.bottom = 'auto';
+    o.style.height = (vv ? vv.height : window.innerHeight) + 'px';
+    o.style.top = '0px';
+    const shift = (vv ? vv.offsetTop : 0) - o.getBoundingClientRect().top;
+    if (Math.abs(shift) > 0.5) o.style.top = shift + 'px';
 }
 
 function closePanel() {
@@ -346,6 +366,9 @@ jQuery(() => {
     on(ev.MORE_MESSAGES_LOADED, () => setTimeout(hideAllTags, 0));
 
     document.addEventListener('keydown', e => { if (e.key === 'Escape' && panelOpen) closePanel(); });
+    window.visualViewport?.addEventListener('resize', fitOverlay);
+    window.visualViewport?.addEventListener('scroll', fitOverlay);
+    window.addEventListener('resize', fitOverlay);
 
     recompute();
     console.log(LOG, '已加载');

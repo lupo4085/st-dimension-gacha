@@ -11,6 +11,8 @@ export const DEFAULT_SETTINGS = {
     stayDays: 7,        // 默认停留天数
     autoOpen: true,     // AI 输出 <sys_panel/> 时自动弹出面板
     hideTags: true,     // 在聊天显示中隐藏数据标签
+    showBall: true,     // 显示悬浮球
+    ballPos: null,      // 悬浮球位置 {side:'left'|'right', yr: 0~1}
     injectDepth: 1,     // 状态注入深度
     rulesPrompt: '',    // 为空时使用 DEFAULT_RULES
 };

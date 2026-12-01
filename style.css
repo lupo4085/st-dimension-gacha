@@ -174,3 +174,44 @@
   #dg-overlay .dg-vortex-core { width: 62px; height: 62px; }
   #dg-overlay .dg-vortex-core span { font-size: 8px; }
 }
+
+/* ── 悬浮球 ── */
+#dg-ball {
+  position: fixed;
+  left: 0; top: 0;
+  width: 48px; height: 48px;
+  z-index: 9998;
+  border-radius: 50%;
+  cursor: pointer;
+  touch-action: none;          /* 拖动时不触发页面滚动 */
+  user-select: none;
+  -webkit-user-select: none;
+  transition: opacity .2s; /* 不对 left/top 做过渡，否则位置测量会读到动画中间值 */
+  filter: drop-shadow(0 0 8px rgba(147, 51, 234, 0.55));
+  opacity: .9;
+}
+#dg-ball.hidden { display: none; }
+#dg-ball.dragging { transition: none; opacity: 1; }
+#dg-ball .dg-ball-ring {
+  position: absolute; inset: 0; border-radius: 50%;
+  background: conic-gradient(from 0deg, transparent, #00d2ff, #9333ea, transparent);
+  animation: dg-ball-spin 4s linear infinite;
+}
+#dg-ball .dg-ball-core {
+  position: absolute; inset: 5px; border-radius: 50%;
+  background: radial-gradient(circle, #3b0764 10%, #090d16 85%);
+  border: 1px solid rgba(0, 210, 255, 0.5);
+  display: flex; align-items: center; justify-content: center;
+  color: #7dd3fc; font-size: 16px; text-shadow: none;
+}
+#dg-ball .dg-ball-badge {
+  position: absolute; top: -3px; right: -3px;
+  min-width: 17px; height: 17px; padding: 0 4px;
+  border-radius: 9px;
+  background: #7e22ce; border: 1px solid #c084fc;
+  color: #fff; font: 700 10px/15px sans-serif; text-align: center;
+  text-shadow: none;
+}
+#dg-ball .dg-ball-badge.empty { background: #334155; border-color: #64748b; color: #cbd5e1; }
+#dg-ball .dg-ball-badge:empty { display: none; }
+@keyframes dg-ball-spin { to { transform: rotate(360deg); } }

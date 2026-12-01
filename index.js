@@ -49,6 +49,7 @@ function recompute() {
         c.setExtensionPrompt(PROMPT_KEY, text, types.IN_CHAT, normalizeSettings(s).injectDepth, false, roles.SYSTEM);
     }
     if (panelOpen) renderPanel();
+    updateBallBadge();
     updateSettingsInfo();
 }
 
@@ -209,6 +210,7 @@ function openPanel() {
     overlay.scrollTop = 0;
     renderPanel();
     requestAnimationFrame(fitOverlay);
+    layoutBall();
 }
 
 // 让遮罩层精确覆盖手机的可见区域。
@@ -228,6 +230,7 @@ function fitOverlay() {
 function closePanel() {
     panelOpen = false;
     document.getElementById('dg-overlay')?.classList.remove('open');
+    layoutBall();
 }
 
 function sendAsUser(text) {
@@ -238,6 +241,97 @@ function sendAsUser(text) {
     ta.dispatchEvent(new Event('input', { bubbles: true }));
     closePanel();
     btn.click();
+}
+
+// ───────────────── 悬浮球 ─────────────────
+
+const BALL = 48;
+const EDGE = 6;
+
+function ensureBall() {
+    let ball = document.getElementById('dg-ball');
+    if (ball) return ball;
+    ball = document.createElement('div');
+    ball.id = 'dg-ball';
+    ball.title = '脑海抽卡系统';
+    ball.innerHTML = '<div class="dg-ball-ring"></div><div class="dg-ball-core">✦</div><div class="dg-ball-badge"></div>';
+    document.body.appendChild(ball);
+
+    let start = null; // {x, y, left, top}
+    let dragging = false;
+    ball.addEventListener('pointerdown', e => {
+        if (e.button !== undefined && e.button !== 0) return;
+        const r = ball.getBoundingClientRect();
+        start = { x: e.clientX, y: e.clientY, left: r.left, top: r.top };
+        dragging = false;
+        ball.setPointerCapture?.(e.pointerId);
+    });
+    ball.addEventListener('pointermove', e => {
+        if (!start) return;
+        const dx = e.clientX - start.x, dy = e.clientY - start.y;
+        if (!dragging && Math.hypot(dx, dy) < 6) return;
+        dragging = true;
+        ball.classList.add('dragging');
+        placeBall(start.left + dx, start.top + dy);
+    });
+    const end = e => {
+        if (!start) return;
+        ball.releasePointerCapture?.(e.pointerId);
+        start = null;
+        if (!dragging) { openPanel(); return; }
+        dragging = false;
+        ball.classList.remove('dragging');
+        // 吸附到最近的左右边缘，并按屏幕比例记住高度（横竖屏切换也不会跑丢）
+        const r = ball.getBoundingClientRect();
+        const { w, h } = viewSize();
+        const s = settings();
+        s.ballPos = {
+            side: r.left + BALL / 2 < w / 2 ? 'left' : 'right',
+            yr: Math.min(1, Math.max(0, (r.top - EDGE) / Math.max(1, h - BALL - EDGE * 2))),
+        };
+        save();
+        layoutBall();
+    };
+    ball.addEventListener('pointerup', end);
+    ball.addEventListener('pointercancel', end);
+    return ball;
+}
+
+function viewSize() {
+    const vv = window.visualViewport;
+    return { w: vv ? vv.width : window.innerWidth, h: vv ? vv.height : window.innerHeight, ox: vv ? vv.offsetLeft : 0, oy: vv ? vv.offsetTop : 0 };
+}
+
+// 把球放到可见区域内的 (x, y)；与面板一样实测修正 html transform 带来的偏移
+function placeBall(x, y) {
+    const ball = document.getElementById('dg-ball');
+    if (!ball) return;
+    const { w, h, ox, oy } = viewSize();
+    x = Math.min(Math.max(x, EDGE), w - BALL - EDGE) + ox;
+    y = Math.min(Math.max(y, EDGE), h - BALL - EDGE) + oy;
+    ball.style.left = '0px';
+    ball.style.top = '0px';
+    const r = ball.getBoundingClientRect();
+    ball.style.left = (x - r.left) + 'px';
+    ball.style.top = (y - r.top) + 'px';
+}
+
+function layoutBall() {
+    const s = settings();
+    const ball = document.getElementById('dg-ball');
+    if (!s.showBall || panelOpen) { ball?.classList.add('hidden'); return; }
+    ensureBall().classList.remove('hidden');
+    const pos = s.ballPos || { side: 'right', yr: 0.35 };
+    const { w, h } = viewSize();
+    placeBall(pos.side === 'left' ? EDGE : w - BALL - EDGE, EDGE + pos.yr * (h - BALL - EDGE * 2));
+    updateBallBadge();
+}
+
+function updateBallBadge() {
+    const badge = document.querySelector('#dg-ball .dg-ball-badge');
+    if (!badge || !current.state) return;
+    badge.textContent = current.state.charges;
+    badge.classList.toggle('empty', current.state.charges <= 0);
 }
 
 // ───────────────── 设置页 ─────────────────
@@ -254,6 +348,7 @@ function buildSettingsUI() {
     <div class="inline-drawer-content">
       <label class="checkbox_label"><input type="checkbox" id="dg-set-enabled"> 启用（向 AI 注入规则与状态）</label>
       <label class="checkbox_label"><input type="checkbox" id="dg-set-autoopen"> AI 输出 &lt;sys_panel/&gt; 时自动弹出面板</label>
+      <label class="checkbox_label"><input type="checkbox" id="dg-set-ball"> 显示悬浮球（可拖动，点击打开面板）</label>
       <label class="checkbox_label"><input type="checkbox" id="dg-set-hide"> 在聊天中隐藏数据标签</label>
       <div class="dg-set-row">
         <label>召唤上限 <input type="number" min="1" id="dg-set-max" class="text_pole"></label>
@@ -266,6 +361,7 @@ function buildSettingsUI() {
       <div class="dg-set-row">
         <div class="menu_button" id="dg-set-fill">填入默认规则</div>
         <div class="menu_button" id="dg-set-open">打开面板</div>
+        <div class="menu_button" id="dg-set-ballreset">悬浮球归位</div>
       </div>
       <small id="dg-set-info"></small>
     </div>
@@ -282,11 +378,13 @@ function buildSettingsUI() {
             save();
             recompute();
             if (key === 'hideTags' && s.hideTags) hideAllTags();
+            if (key === 'showBall') layoutBall();
         });
     };
     bind('dg-set-enabled', 'enabled', 'check');
     bind('dg-set-autoopen', 'autoOpen', 'check');
     bind('dg-set-hide', 'hideTags', 'check');
+    bind('dg-set-ball', 'showBall', 'check');
     bind('dg-set-max', 'maxCharges', 'num');
     bind('dg-set-cycle', 'cycleDays', 'num');
     bind('dg-set-stay', 'stayDays', 'num');
@@ -298,6 +396,7 @@ function buildSettingsUI() {
         ta.dispatchEvent(new Event('input'));
     });
     document.getElementById('dg-set-open').addEventListener('click', openPanel);
+    document.getElementById('dg-set-ballreset').addEventListener('click', () => { s.ballPos = null; save(); layoutBall(); });
 }
 
 function updateSettingsInfo() {
@@ -366,10 +465,12 @@ jQuery(() => {
     on(ev.MORE_MESSAGES_LOADED, () => setTimeout(hideAllTags, 0));
 
     document.addEventListener('keydown', e => { if (e.key === 'Escape' && panelOpen) closePanel(); });
-    window.visualViewport?.addEventListener('resize', fitOverlay);
-    window.visualViewport?.addEventListener('scroll', fitOverlay);
-    window.addEventListener('resize', fitOverlay);
+    const relayout = () => { fitOverlay(); layoutBall(); };
+    window.visualViewport?.addEventListener('resize', relayout);
+    window.visualViewport?.addEventListener('scroll', relayout);
+    window.addEventListener('resize', relayout);
 
     recompute();
+    layoutBall();
     console.log(LOG, '已加载');
 });

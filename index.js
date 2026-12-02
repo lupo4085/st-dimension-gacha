@@ -158,10 +158,12 @@ function ensurePanel() {
     <div class="dg-fold-header" data-fold="dg-rules"><span>❖ 万界契约法则</span><span class="dg-fold-icon">▶</span></div>
     <div id="dg-rules" class="dg-fold-content">${RULES_HTML}</div>
   </div>
+
+  <div class="dg-footer"><a id="dg-unbind" href="javascript:void(0)">解除与当前角色卡的绑定</a></div>
 </div>`;
     document.body.appendChild(overlay);
 
-    overlay.addEventListener('click', e => { if (e.target === overlay) closePanel(); });
+    overlay.addEventListener('click', e => { if (e.target === overlay && Date.now() - openedAt > 400) closePanel(); });
     overlay.querySelector('.dg-close').addEventListener('click', closePanel);
     overlay.querySelectorAll('.dg-fold-header').forEach(h => h.addEventListener('click', () => {
         const el = document.getElementById(h.dataset.fold);
@@ -179,6 +181,7 @@ function ensurePanel() {
     overlay.querySelector('#dg-lumi').addEventListener('click', () => {
         sendAsUser('*在意识中呼唤系统精灵露米出来，咨询关于抽卡与许愿的细节。*');
     });
+    overlay.querySelector('#dg-unbind').addEventListener('click', confirmUnbind);
     overlay.querySelector('#dg-roster').addEventListener('click', e => {
         const card = e.target.closest('.dg-card');
         if (card) flipCard(card);
@@ -197,6 +200,9 @@ function flipCard(card) {
 function renderPanel() {
     ensurePanel();
     const st = current.state;
+    // 「所有角色」模式下绑定与否没有区别，隐藏解绑链接
+    document.getElementById('dg-unbind').parentElement.style.display =
+        settings().scope !== 'all' && chatCharacters().some(isBound) ? '' : 'none';
     document.getElementById('dg-time').textContent = fmtTime(st.now);
     document.getElementById('dg-count').textContent = `可用召唤: ${st.charges}`;
     document.getElementById('dg-refresh').textContent = `下次刷新倒计时: ${refreshText(st)}`;
@@ -246,6 +252,7 @@ function openPanel() {
     if (!current.state) recompute();
     ensurePanel();
     panelOpen = true;
+    openedAt = Date.now();
     const overlay = document.getElementById('dg-overlay');
     overlay.classList.add('open');
     fitOverlay();
@@ -259,8 +266,12 @@ function openPanel() {
 // 酒馆给 <html> 加了 transform，固定定位会随页面滚动偏移；键盘弹出时页面也会缩放或滚动。
 // 这里先放到 0，再按实测偏差修正，不依赖具体是哪种原因。
 function fitOverlay() {
-    const o = document.getElementById('dg-overlay');
-    if (!o || !panelOpen) return;
+    if (panelOpen) fitOne(document.getElementById('dg-overlay'));
+    if (bindCardOpen) fitOne(document.getElementById('dg-bind-overlay'));
+}
+
+function fitOne(o) {
+    if (!o) return;
     const vv = window.visualViewport;
     o.style.bottom = 'auto';
     o.style.height = (vv ? vv.height : window.innerHeight) + 'px';
@@ -285,6 +296,63 @@ function sendAsUser(text) {
     btn.click();
 }
 
+// ───────────────── 绑定小卡片（点击灰色悬浮球时弹出） ─────────────────
+
+let bindCardOpen = false;
+let openedAt = 0; // 弹窗打开时间：刚打开的瞬间忽略点击空白处关闭，防止误关
+
+function openBindCard() {
+    const members = chatCharacters();
+    if (!members.length) return;
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur?.();
+    let o = document.getElementById('dg-bind-overlay');
+    if (!o) {
+        o = document.createElement('div');
+        o.id = 'dg-bind-overlay';
+        document.body.appendChild(o);
+        o.addEventListener('click', e => { if (e.target === o && Date.now() - openedAt > 400) closeBindCard(); });
+    }
+    const inGroup = members.length > 1 || (ctx().groupId != null && ctx().groupId !== '');
+    const title = inGroup ? '当前群聊中没有已绑定的角色卡' : `当前角色卡「${esc(members[0].name)}」尚未绑定`;
+    o.innerHTML = `
+<div class="dg-bindcard" role="dialog" aria-label="绑定脑海抽卡系统">
+  <button class="dg-close" title="关闭">✕</button>
+  <div class="dg-bindcard-title">✦ 脑海抽卡系统</div>
+  <p class="dg-bindcard-text">${title}<br><span>绑定后将启用系统，并随角色卡一起导出</span></p>
+  <div class="dg-bindcard-btns">
+    ${members.map((m, i) => `<button class="dg-btn dg-btn-summon" data-bind="${i}">绑定到「${esc(m.name)}」</button>`).join('')}
+    <button class="dg-btn dg-btn-lumi" data-hide="1">隐藏悬浮球</button>
+  </div>
+</div>`;
+    o.querySelector('.dg-close').addEventListener('click', closeBindCard);
+    o.querySelectorAll('[data-bind]').forEach(btn => btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        const ok = await bindCharacter(members[Number(btn.dataset.bind)]);
+        closeBindCard();
+        if (ok) openPanel();
+    }));
+    o.querySelector('[data-hide]').addEventListener('click', () => {
+        const s = settings();
+        s.showBall = false;
+        save();
+        const cb = document.getElementById('dg-set-ball');
+        if (cb) cb.checked = false;
+        closeBindCard();
+        globalThis.toastr?.info('悬浮球已隐藏。' + SHOWBALL_HINT, '脑海抽卡系统', { timeOut: 8000 });
+    });
+    bindCardOpen = true;
+    openedAt = Date.now();
+    o.classList.add('open');
+    fitOverlay();
+    layoutBall();
+}
+
+function closeBindCard() {
+    bindCardOpen = false;
+    document.getElementById('dg-bind-overlay')?.classList.remove('open');
+    layoutBall();
+}
+
 // ───────────────── 悬浮球 ─────────────────
 
 const BALL = 48;
@@ -301,7 +369,9 @@ function ensureBall() {
 
     let start = null; // {x, y, left, top}
     let dragging = false;
+    let justDragged = false;
     ball.addEventListener('pointerdown', e => {
+        justDragged = false;
         if (e.button !== undefined && e.button !== 0) return;
         const r = ball.getBoundingClientRect();
         start = { x: e.clientX, y: e.clientY, left: r.left, top: r.top };
@@ -320,8 +390,10 @@ function ensureBall() {
         if (!start) return;
         ball.releasePointerCapture?.(e.pointerId);
         start = null;
-        if (!dragging) { openPanel(); return; }
+        // 单击不在这里打开：交给下面的 click 事件，否则手指松开后补发的 click 会落到刚弹出的遮罩层上把它关掉
+        if (!dragging) return;
         dragging = false;
+        justDragged = true;
         ball.classList.remove('dragging');
         // 吸附到最近的左右边缘，并按屏幕比例记住高度（横竖屏切换也不会跑丢）
         const r = ball.getBoundingClientRect();
@@ -334,6 +406,10 @@ function ensureBall() {
         save();
         layoutBall();
     };
+    ball.addEventListener('click', () => {
+        if (justDragged) { justDragged = false; return; }
+        isActive() ? openPanel() : openBindCard();
+    });
     ball.addEventListener('pointerup', end);
     ball.addEventListener('pointercancel', end);
     return ball;
@@ -362,8 +438,12 @@ function layoutBall() {
     const s = settings();
     const ball = document.getElementById('dg-ball');
     if (ball?.classList.contains('dragging')) return; // 拖动中不重新定位
-    if (!s.showBall || panelOpen || !isActive()) { ball?.classList.add('hidden'); return; }
-    ensureBall().classList.remove('hidden');
+    // 显示条件：总开关开 + 显示悬浮球 + 已打开角色聊天 + 没有弹窗打开；未生效时显示为灰色休眠状态
+    if (!s.enabled || !s.showBall || panelOpen || bindCardOpen || !chatCharacters().length) { ball?.classList.add('hidden'); return; }
+    const b = ensureBall();
+    b.classList.remove('hidden');
+    b.classList.toggle('dormant', !isActive());
+    b.title = isActive() ? '脑海抽卡系统' : '脑海抽卡系统（未绑定，点击绑定）';
     const pos = s.ballPos || { side: 'right', yr: 0.35 };
     const { w, h } = viewSize();
     placeBall(pos.side === 'left' ? EDGE : w - BALL - EDGE, EDGE + pos.yr * (h - BALL - EDGE * 2));
@@ -373,6 +453,7 @@ function layoutBall() {
 function updateBallBadge() {
     const badge = document.querySelector('#dg-ball .dg-ball-badge');
     if (!badge || !current.state) return;
+    if (!isActive()) { badge.textContent = ''; return; } // 休眠时不显示数字
     badge.textContent = current.state.charges;
     badge.classList.toggle('empty', current.state.charges <= 0);
 }
@@ -456,26 +537,75 @@ function buildSettingsUI() {
     document.getElementById('dg-set-ballreset').addEventListener('click', () => { s.ballPos = null; save(); layoutBall(); });
 }
 
+const REBIND_HINT = '如需重新启用：点击灰色悬浮球 → 绑定；或 扩展设置 → 脑海抽卡系统 →「绑定到当前角色卡」。';
+const SHOWBALL_HINT = '如需重新显示：扩展设置 → 脑海抽卡系统 → 勾选「显示悬浮球」。';
+
+// 写入或删除角色卡上的绑定标记；成功返回 true
+async function setBound(chid, bound) {
+    const c = ctx();
+    const ch = c.characters?.[chid];
+    if (!ch) return false;
+    if (typeof c.writeExtensionField !== 'function') {
+        globalThis.toastr?.error('当前酒馆版本不支持写入角色卡，请更新酒馆', '脑海抽卡系统');
+        return false;
+    }
+    try {
+        await c.writeExtensionField(chid, CARD_KEY, bound ? { bound: true, version: 1 } : (c.constants?.unset ?? { bound: false }));
+        return true;
+    } catch (err) {
+        console.error(LOG, err);
+        globalThis.toastr?.error('写入角色卡失败：' + (err?.message || err), '脑海抽卡系统');
+        return false;
+    }
+}
+
+function charIndex(ch) {
+    return (ctx().characters || []).indexOf(ch);
+}
+
+async function bindCharacter(ch) {
+    if (!(await setBound(charIndex(ch), true))) return false;
+    globalThis.toastr?.success(`已绑定到「${ch.name}」，导出角色卡时会一并带上`, '脑海抽卡系统');
+    recompute();
+    setTimeout(hideAllTags, 0);
+    return true;
+}
+
+// 解绑当前聊天中已绑定的角色（群聊中可能有多个），需二次确认
+async function confirmUnbind() {
+    const targets = chatCharacters().filter(isBound);
+    if (!targets.length) return;
+    const names = targets.map(x => `「${x.name}」`).join('、');
+    const html = `<h3>解除绑定？</h3>
+<p>解除后，脑海抽卡系统将在${esc(names)}中停用：悬浮球变灰，不再向 AI 注入规则和状态。</p>
+<p>已有的剧情记录不会丢失，重新绑定后契约名录和次数会自动恢复。</p>
+<p><b>${esc(REBIND_HINT)}</b></p>`;
+    const c = ctx();
+    let ok;
+    if (typeof c.callGenericPopup === 'function') {
+        const r = await c.callGenericPopup(html, c.POPUP_TYPE?.CONFIRM ?? 2, '', { okButton: '解除绑定', cancelButton: '取消' });
+        ok = r === (c.POPUP_RESULT?.AFFIRMATIVE ?? 1);
+    } else {
+        ok = window.confirm(`解除后，脑海抽卡系统将在${names}中停用。\n${REBIND_HINT}`);
+    }
+    if (!ok) return;
+    let done = 0;
+    for (const ch of targets) if (await setBound(charIndex(ch), false)) done++;
+    if (!done) return;
+    closePanel();
+    recompute();
+    globalThis.toastr?.info(`已解除与${names}的绑定。${REBIND_HINT}`, '脑海抽卡系统', { timeOut: 8000 });
+}
+
+// 设置页按钮：未绑定则绑定，已绑定则（确认后）解绑
 async function toggleBind() {
     const c = ctx();
     const btn = document.getElementById('dg-bind-btn');
     if (btn?.classList.contains('disabled')) return;
-    if (typeof c.writeExtensionField !== 'function') {
-        globalThis.toastr?.error('当前酒馆版本不支持写入角色卡，请更新酒馆', '脑海抽卡系统');
-        return;
-    }
     const ch = c.characters?.[c.characterId];
     if (!ch) return;
-    const bound = isBound(ch);
-    try {
-        await c.writeExtensionField(c.characterId, CARD_KEY, bound ? (c.constants?.unset ?? { bound: false }) : { bound: true, version: 1 });
-        globalThis.toastr?.success(bound ? `已解除与「${ch.name}」的绑定` : `已绑定到「${ch.name}」，导出角色卡时会一并带上`, '脑海抽卡系统');
-    } catch (err) {
-        console.error(LOG, err);
-        globalThis.toastr?.error('写入角色卡失败：' + (err?.message || err), '脑海抽卡系统');
-    }
-    recompute();
-    setTimeout(hideAllTags, 0);
+    if (isBound(ch)) await confirmUnbind();
+    else await bindCharacter(ch);
 }
 
 function updateBindUI() {

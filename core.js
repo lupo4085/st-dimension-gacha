@@ -6,6 +6,7 @@ export const DAY = 86400000;
 
 export const DEFAULT_SETTINGS = {
     enabled: true,
+    scope: 'bound',     // 生效范围：'bound' 仅绑定的角色卡 / 'all' 所有角色
     maxCharges: 1,      // 召唤次数上限（不累积）
     cycleDays: 7,       // 刷新周期
     stayDays: 7,        // 默认停留天数

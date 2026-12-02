@@ -7,6 +7,7 @@ import {
 const MODULE = 'dimension_gacha';
 const PROMPT_KEY = 'DIMENSION_GACHA';
 const LOG = '[脑海抽卡系统]';
+const CARD_KEY = 'dimension_gacha'; // 角色卡 data.extensions 中的绑定标记，随卡导出
 
 let current = { state: null, warnings: [], lastPanelIndex: -1 };
 let panelOpen = false;
@@ -27,6 +28,38 @@ function save() {
     ctx().saveSettingsDebounced();
 }
 
+// ───────────────── 生效判断 ─────────────────
+
+// 当前聊天涉及的角色：单人聊天是当前角色，群聊是全部成员
+function chatCharacters() {
+    const c = ctx();
+    if (c.groupId != null && c.groupId !== '') {
+        const g = (c.groups || []).find(x => String(x.id) === String(c.groupId));
+        return (g?.members || []).map(av => (c.characters || []).find(ch => ch.avatar === av)).filter(Boolean);
+    }
+    const ch = c.characterId != null ? c.characters?.[c.characterId] : null;
+    return ch ? [ch] : [];
+}
+
+function isBound(ch) {
+    return !!ch?.data?.extensions?.[CARD_KEY]?.bound;
+}
+
+// 插件在当前聊天中是否生效
+function isActive() {
+    const s = settings();
+    if (!s.enabled) return false;
+    if (s.scope === 'all') return chatCharacters().length > 0;
+    return chatCharacters().some(isBound);
+}
+
+function inactiveReason() {
+    const s = settings();
+    if (!s.enabled) return '脑海抽卡系统未启用（扩展设置中勾选「启用」）';
+    if (!chatCharacters().length) return '请先打开一个角色聊天';
+    return '当前角色卡未绑定脑海抽卡系统（扩展设置中点「绑定到当前角色卡」，或把生效范围改为「所有角色」）';
+}
+
 function esc(s) {
     return String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 }
@@ -41,23 +74,28 @@ function recompute() {
 
     const types = c.extension_prompt_types || { IN_CHAT: 1 };
     const roles = c.extension_prompt_roles || { SYSTEM: 0 };
-    if (!s.enabled) {
+    const active = isActive();
+    if (!active) {
         c.setExtensionPrompt(PROMPT_KEY, '', types.IN_CHAT, 0);
     } else {
         let text = (s.rulesPrompt || DEFAULT_RULES) + '\n\n' + buildStatePrompt(current.state, s);
         if (typeof c.substituteParams === 'function') text = c.substituteParams(text);
         c.setExtensionPrompt(PROMPT_KEY, text, types.IN_CHAT, normalizeSettings(s).injectDepth, false, roles.SYSTEM);
     }
+    if (panelOpen && !active) closePanel();
     if (panelOpen) renderPanel();
     updateBallBadge();
     updateSettingsInfo();
+    updateBindUI();
+    updateMenuButton();
+    layoutBall();
 }
 
 // ───────────────── 隐藏聊天中的数据标签 ─────────────────
 
 function hideTagsIn(id) {
     const s = settings();
-    if (!s.hideTags) return;
+    if (!s.hideTags || !isActive()) return; // 未生效时不改动聊天显示
     const c = ctx();
     const msg = c.chat?.[id];
     if (!msg || !hasTags(msg.mes)) return;
@@ -199,6 +237,10 @@ function renderPanel() {
 }
 
 function openPanel() {
+    if (!isActive()) {
+        globalThis.toastr?.info(inactiveReason(), '脑海抽卡系统');
+        return;
+    }
     // 收起手机键盘：酒馆在手机上会随键盘缩小页面，键盘开着时打开面板只有半屏空间
     if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur?.();
     if (!current.state) recompute();
@@ -319,7 +361,8 @@ function placeBall(x, y) {
 function layoutBall() {
     const s = settings();
     const ball = document.getElementById('dg-ball');
-    if (!s.showBall || panelOpen) { ball?.classList.add('hidden'); return; }
+    if (ball?.classList.contains('dragging')) return; // 拖动中不重新定位
+    if (!s.showBall || panelOpen || !isActive()) { ball?.classList.add('hidden'); return; }
     ensureBall().classList.remove('hidden');
     const pos = s.ballPos || { side: 'right', yr: 0.35 };
     const { w, h } = viewSize();
@@ -346,7 +389,19 @@ function buildSettingsUI() {
       <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
     </div>
     <div class="inline-drawer-content">
-      <label class="checkbox_label"><input type="checkbox" id="dg-set-enabled"> 启用（向 AI 注入规则与状态）</label>
+      <label class="checkbox_label"><input type="checkbox" id="dg-set-enabled"> 启用（总开关：关闭后悬浮球、菜单入口和注入全部停用）</label>
+      <div class="dg-set-row">
+        <label>生效范围
+          <select id="dg-set-scope" class="text_pole">
+            <option value="bound">仅绑定的角色卡</option>
+            <option value="all">所有角色</option>
+          </select>
+        </label>
+      </div>
+      <div class="dg-set-row dg-bind-row">
+        <span id="dg-bind-status"></span>
+        <div class="menu_button" id="dg-bind-btn"></div>
+      </div>
       <label class="checkbox_label"><input type="checkbox" id="dg-set-autoopen"> AI 输出 &lt;sys_panel/&gt; 时自动弹出面板</label>
       <label class="checkbox_label"><input type="checkbox" id="dg-set-ball"> 显示悬浮球（可拖动，点击打开面板）</label>
       <label class="checkbox_label"><input type="checkbox" id="dg-set-hide"> 在聊天中隐藏数据标签</label>
@@ -378,7 +433,6 @@ function buildSettingsUI() {
             save();
             recompute();
             if (key === 'hideTags' && s.hideTags) hideAllTags();
-            if (key === 'showBall') layoutBall();
         });
     };
     bind('dg-set-enabled', 'enabled', 'check');
@@ -390,6 +444,9 @@ function buildSettingsUI() {
     bind('dg-set-stay', 'stayDays', 'num');
     bind('dg-set-depth', 'injectDepth', 'num');
     bind('dg-set-rules', 'rulesPrompt', 'text');
+    bind('dg-set-scope', 'scope', 'text');
+    document.getElementById('dg-set-scope').addEventListener('change', e => e.target.dispatchEvent(new Event('input')));
+    document.getElementById('dg-bind-btn').addEventListener('click', toggleBind);
     document.getElementById('dg-set-fill').addEventListener('click', () => {
         const ta = document.getElementById('dg-set-rules');
         ta.value = DEFAULT_RULES;
@@ -397,6 +454,59 @@ function buildSettingsUI() {
     });
     document.getElementById('dg-set-open').addEventListener('click', openPanel);
     document.getElementById('dg-set-ballreset').addEventListener('click', () => { s.ballPos = null; save(); layoutBall(); });
+}
+
+async function toggleBind() {
+    const c = ctx();
+    const btn = document.getElementById('dg-bind-btn');
+    if (btn?.classList.contains('disabled')) return;
+    if (typeof c.writeExtensionField !== 'function') {
+        globalThis.toastr?.error('当前酒馆版本不支持写入角色卡，请更新酒馆', '脑海抽卡系统');
+        return;
+    }
+    const ch = c.characters?.[c.characterId];
+    if (!ch) return;
+    const bound = isBound(ch);
+    try {
+        await c.writeExtensionField(c.characterId, CARD_KEY, bound ? (c.constants?.unset ?? { bound: false }) : { bound: true, version: 1 });
+        globalThis.toastr?.success(bound ? `已解除与「${ch.name}」的绑定` : `已绑定到「${ch.name}」，导出角色卡时会一并带上`, '脑海抽卡系统');
+    } catch (err) {
+        console.error(LOG, err);
+        globalThis.toastr?.error('写入角色卡失败：' + (err?.message || err), '脑海抽卡系统');
+    }
+    recompute();
+    setTimeout(hideAllTags, 0);
+}
+
+function updateBindUI() {
+    const status = document.getElementById('dg-bind-status');
+    const btn = document.getElementById('dg-bind-btn');
+    if (!status || !btn) return;
+    const c = ctx();
+    const inGroup = c.groupId != null && c.groupId !== '';
+    const ch = !inGroup && c.characterId != null ? c.characters?.[c.characterId] : null;
+    btn.classList.remove('disabled');
+    if (inGroup) {
+        const names = chatCharacters().filter(isBound).map(x => x.name);
+        status.textContent = names.length ? `群聊：已绑定成员 ${names.join('、')}` : '群聊：没有已绑定的成员（请在单人聊天中绑定）';
+        btn.textContent = '绑定到当前角色卡';
+        btn.classList.add('disabled');
+    } else if (!ch) {
+        status.textContent = '当前没有打开角色';
+        btn.textContent = '绑定到当前角色卡';
+        btn.classList.add('disabled');
+    } else {
+        const b = isBound(ch);
+        status.textContent = `当前角色：${ch.name}（${b ? '已绑定' : '未绑定'}）`;
+        btn.textContent = b ? '解除绑定' : '绑定到当前角色卡';
+    }
+    const scope = document.getElementById('dg-set-scope');
+    if (scope && scope.value !== settings().scope) scope.value = settings().scope;
+}
+
+function updateMenuButton() {
+    const item = document.getElementById('dg-menu-item');
+    if (item) item.style.display = isActive() ? '' : 'none';
 }
 
 function updateSettingsInfo() {
@@ -413,6 +523,7 @@ function addMenuButton() {
     const menu = document.getElementById('extensionsMenu');
     if (!menu) return;
     const item = document.createElement('div');
+    item.id = 'dg-menu-item';
     item.className = 'list-group-item flex-container flexGap5 interactable';
     item.tabIndex = 0;
     item.innerHTML = '<div class="fa-solid fa-hurricane extensionsMenuExtensionButton"></div>脑海抽卡系统';
@@ -440,17 +551,23 @@ jQuery(() => {
     addMenuButton();
     registerCommand();
 
-    on(ev.CHAT_CHANGED, () => {
+    on(ev.CHAT_CHANGED, async () => {
         lastAutoOpened = -1;
         closePanel();
         recompute();
+        // 角色懒加载时群成员的卡片数据可能还没完整读入，读完后再判断一次绑定
+        const cc = ctx();
+        if (cc.groupId != null && cc.groupId !== '' && typeof cc.unshallowGroupMembers === 'function') {
+            try { await cc.unshallowGroupMembers(cc.groupId); recompute(); } catch (e) { console.warn(LOG, e); }
+        }
         setTimeout(hideAllTags, 0);
     });
+    for (const name of [ev.CHARACTER_EDITED, ev.GROUP_UPDATED]) on(name, () => { recompute(); setTimeout(hideAllTags, 0); });
     on(ev.MESSAGE_RECEIVED, () => {
         recompute();
         const s = settings();
         const last = (ctx().chat?.length ?? 0) - 1;
-        if (s.enabled && s.autoOpen && current.lastPanelIndex === last && last !== lastAutoOpened) {
+        if (isActive() && s.autoOpen && current.lastPanelIndex === last && last !== lastAutoOpened) {
             lastAutoOpened = last;
             openPanel();
         }
@@ -471,6 +588,5 @@ jQuery(() => {
     window.addEventListener('resize', relayout);
 
     recompute();
-    layoutBall();
     console.log(LOG, '已加载');
 });

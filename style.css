@@ -215,3 +215,6 @@
 #dg-ball .dg-ball-badge.empty { background: #334155; border-color: #64748b; color: #cbd5e1; }
 #dg-ball .dg-ball-badge:empty { display: none; }
 @keyframes dg-ball-spin { to { transform: rotate(360deg); } }
+.dg-settings .dg-bind-row { align-items: center; }
+.dg-settings .dg-bind-row span { flex: 1; font-size: 12px; }
+.dg-settings .menu_button.disabled { opacity: .5; pointer-events: none; }
